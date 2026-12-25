@@ -1,0 +1,1 @@
+Place the football detector here as best.pt. The download link is in the project README.

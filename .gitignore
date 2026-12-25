@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+runs/
+models/*.pt
+input_videos/*.mp4
+output_videos/*.avi
