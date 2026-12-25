@@ -12,7 +12,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Download the [football detector](https://github.com/Atharav001/Pitch-Vision/releases/download/assets-v1/best.pt) into `models/best.pt` and the [sample clip](https://github.com/Atharav001/Pitch-Vision/releases/download/assets-v1/08fd33_4.mp4) into `input_videos/08fd33_4.mp4`. Original download links appear below.
+Download the [football detector](https://drive.google.com/file/d/1DC2kCygbBWUKheQ_9cFziCsYVSRw6axK/view) into `models/best.pt` and the [sample clip](https://drive.google.com/file/d/1t6agoqggZKx6thamUuPAIdN_1zR9v9S_/view) into `input_videos/08fd33_4.mp4`.
 
 ```sh
 python main.py input_videos/08fd33_4.mp4
