@@ -85,10 +85,10 @@ class CameraMovementEstimator():
 
         return camera_movement
     
-    def draw_camera_movement(self,frames, camera_movement_per_frame):
+    def draw_camera_movement(self,frames, camera_movement_per_frame, start=0):
         output_frames=[]
 
-        for frame_num, frame in enumerate(frames):
+        for frame_num, frame in enumerate(frames, start):
             frame= frame.copy()
 
             overlay = frame.copy()
