@@ -57,15 +57,17 @@ def read_video(video_path, include_fps=False):
     return (frames, fps) if include_fps else frames
 
 
-def save_video(ouput_video_frames, output_video_path, fps=24):
-    frames = iter(ouput_video_frames)
+def save_video(output_video_frames, output_video_path, fps=24):
+    frames = iter(output_video_frames)
     first = next(frames)
     height, width = first.shape[:2]
-    out = cv2.VideoWriter(output_video_path, cv2.VideoWriter_fourcc(*'XVID'), fps, (width, height))
+    out = cv2.VideoWriter(output_video_path, cv2.VideoWriter_fourcc(*"XVID"), fps, (width, height))
     try:
         if not out.isOpened():
             raise OSError(f"Could not create video: {output_video_path}")
         for frame in chain((first,), frames):
+            if frame.shape != first.shape:
+                raise ValueError("Frame dimensions changed during encoding")
             out.write(frame)
     finally:
         out.release()

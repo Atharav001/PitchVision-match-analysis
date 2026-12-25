@@ -1,73 +1,50 @@
+from collections import Counter, defaultdict
+
+import cv2
+import numpy as np
 from sklearn.cluster import KMeans
 
+
 class TeamAssigner:
-    def __init__(self):
-        self.team_colors = {}
-        self.player_team_dict = {}
-    
-    def get_clustering_model(self,image):
-        # Reshape the image to 2D array
-        image_2d = image.reshape(-1,3)
+    @staticmethod
+    def shirt(frame, bbox):
+        height, width = frame.shape[:2]
+        x1, y1, x2, y2 = bbox
+        w, h = x2 - x1, y2 - y1
+        # Central torso, avoiding head, shorts, and grass at the box edges.
+        left, right = np.clip([int(x1 + 0.25 * w), int(x1 + 0.75 * w)], 0, width)
+        top, bottom = np.clip([int(y1 + 0.2 * h), int(y1 + 0.5 * h)], 0, height)
+        crop = frame[top:bottom, left:right]
+        if crop.size < 12:
+            return None
+        return np.median(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3), axis=0)
 
-        # Preform K-means with 2 clusters
-        kmeans = KMeans(n_clusters=2, init="k-means++",n_init=1)
-        kmeans.fit(image_2d)
-
-        return kmeans
-
-    def get_player_color(self,frame,bbox):
-        image = frame[int(bbox[1]):int(bbox[3]),int(bbox[0]):int(bbox[2])]
-
-        top_half_image = image[0:int(image.shape[0]/2),:]
-
-        # Get Clustering model
-        kmeans = self.get_clustering_model(top_half_image)
-
-        # Get the cluster labels forr each pixel
-        labels = kmeans.labels_
-
-        # Reshape the labels to the image shape
-        clustered_image = labels.reshape(top_half_image.shape[0],top_half_image.shape[1])
-
-        # Get the player cluster
-        corner_clusters = [clustered_image[0,0],clustered_image[0,-1],clustered_image[-1,0],clustered_image[-1,-1]]
-        non_player_cluster = max(set(corner_clusters),key=corner_clusters.count)
-        player_cluster = 1 - non_player_cluster
-
-        player_color = kmeans.cluster_centers_[player_cluster]
-
-        return player_color
-
-
-    def assign_team_color(self,frame, player_detections):
-        
-        player_colors = []
-        for _, player_detection in player_detections.items():
-            bbox = player_detection["bbox"]
-            player_color =  self.get_player_color(frame,bbox)
-            player_colors.append(player_color)
-        
-        kmeans = KMeans(n_clusters=2, init="k-means++",n_init=10)
-        kmeans.fit(player_colors)
-
-        self.kmeans = kmeans
-
-        self.team_colors[1] = kmeans.cluster_centers_[0]
-        self.team_colors[2] = kmeans.cluster_centers_[1]
-
-
-    def get_player_team(self,frame,player_bbox,player_id):
-        if player_id in self.player_team_dict:
-            return self.player_team_dict[player_id]
-
-        player_color = self.get_player_color(frame,player_bbox)
-
-        team_id = self.kmeans.predict(player_color.reshape(1,-1))[0]
-        team_id+=1
-
-        if player_id ==91:
-            team_id=1
-
-        self.player_team_dict[player_id] = team_id
-
-        return team_id
+    def assign(self, frames, players: list, stride: int) -> dict:
+        samples, ids = [], []
+        for i, frame in enumerate(frames):
+            if i % stride:
+                continue
+            for pid, track in players[i].items():
+                if track["role"] == "goalkeeper":
+                    continue
+                color = self.shirt(frame, track["bbox"])
+                if color is not None:
+                    ids.append(pid)
+                    samples.append(color)
+        if len(set(ids)) < 2 or len(np.unique(samples, axis=0)) < 2:
+            return {}
+        model = KMeans(n_clusters=2, random_state=0, n_init=10).fit(samples)
+        # Stable numbering: lighter centre first.
+        order = np.argsort(-model.cluster_centers_[:, 0])
+        votes = defaultdict(Counter)
+        for pid, label in zip(ids, model.labels_, strict=True):
+            votes[pid][1 if label == order[0] else 2] += 1
+        for group in players:
+            for pid, track in group.items():
+                vote = votes[pid]
+                if track["role"] != "goalkeeper" and vote[1] != vote[2]:
+                    track["team"] = 1 if vote[1] > vote[2] else 2
+        colors = cv2.cvtColor(
+            np.uint8(model.cluster_centers_[order])[None, :, :], cv2.COLOR_LAB2BGR
+        )
+        return {1: colors[0, 0].tolist(), 2: colors[0, 1].tolist()}

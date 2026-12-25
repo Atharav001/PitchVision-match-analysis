@@ -1,105 +1,78 @@
-import pickle
+"""Estimate screen motion from background features relative to frame zero."""
+
 import cv2
 import numpy as np
-import os
-import sys 
-sys.path.append('../')
-from utils import measure_distance,measure_xy_distance
 
-class CameraMovementEstimator():
-    def __init__(self,frame):
-        self.minimum_distance = 5
 
-        self.lk_params = dict(
-            winSize = (15,15),
-            maxLevel = 2,
-            criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,10,0.03)
+class CameraMovementEstimator:
+    def __init__(self, bands):
+        self.top, self.bottom = bands
+
+    def feature_mask(self, shape, people):
+        height, width = shape
+        mask = np.zeros(shape, np.uint8)
+        mask[: round(self.top * height), :] = 255
+        mask[round(self.bottom * height) :, :] = 255
+        for person in people:
+            x1, y1, x2, y2 = map(int, person["bbox"])
+            cv2.rectangle(mask, (x1 - 5, y1 - 5), (x2 + 5, y2 + 5), 0, -1)
+        return mask
+
+    def step(self, previous, current, mask):
+        points = cv2.goodFeaturesToTrack(
+            previous, maxCorners=180, qualityLevel=0.01, minDistance=8, blockSize=5, mask=mask
         )
-
-        first_frame_grayscale = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
-        mask_features = np.zeros_like(first_frame_grayscale)
-        mask_features[:,0:20] = 1
-        mask_features[:,900:1050] = 1
-
-        self.features = dict(
-            maxCorners = 100,
-            qualityLevel = 0.3,
-            minDistance =3,
-            blockSize = 7,
-            mask = mask_features
+        if points is None:
+            return None
+        new, status, error = cv2.calcOpticalFlowPyrLK(
+            previous,
+            current,
+            points,
+            None,
+            winSize=(21, 21),
+            maxLevel=3,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03),
         )
+        if new is None:
+            return None
+        valid = (status.ravel() == 1) & (error.ravel() < 25)
+        if valid.sum() < 5:
+            return None
+        # One similarity transform models pan, rotation and uniform zoom.
+        matrix, inliers = cv2.estimateAffinePartial2D(
+            points[valid], new[valid], method=cv2.RANSAC, ransacReprojThreshold=1.5
+        )
+        if matrix is None or inliers.sum() < 5 or inliers.mean() < 0.4:
+            return None
+        return np.vstack((matrix, [0.0, 0.0, 1.0]))
 
-    def add_adjust_positions_to_tracks(self,tracks, camera_movement_per_frame):
-        for object, object_tracks in tracks.items():
-            for frame_num, track in enumerate(object_tracks):
-                for track_id, track_info in track.items():
-                    position = track_info['position']
-                    camera_movement = camera_movement_per_frame[frame_num]
-                    position_adjusted = (position[0]-camera_movement[0],position[1]-camera_movement[1])
-                    tracks[object][frame_num][track_id]['position_adjusted'] = position_adjusted
-                    
+    def estimate(self, frames, tracks: dict) -> tuple[list, int]:
+        first = frames[0]
+        height, width = first.shape[:2]
+        ratio = min(1, 960 / width)
+        size = (round(width * ratio), max(1, round(height * ratio)))
+        scale = np.diag([size[0] / width, size[1] / height, 1.0])
+        inverse_scale = np.linalg.inv(scale)
 
+        def grayscale(frame):
+            small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+            return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-    def get_camera_movement(self,frames,read_from_stub=False, stub_path=None):
-        # Read the stub 
-        if read_from_stub and stub_path is not None and os.path.exists(stub_path):
-            with open(stub_path,'rb') as f:
-                return pickle.load(f)
-
-        camera_movement = [[0,0]]*len(frames)
-
-        old_gray = cv2.cvtColor(frames[0],cv2.COLOR_BGR2GRAY)
-        old_features = cv2.goodFeaturesToTrack(old_gray,**self.features)
-
-        for frame_num in range(1,len(frames)):
-            frame_gray = cv2.cvtColor(frames[frame_num],cv2.COLOR_BGR2GRAY)
-            if old_features is None:
-                old_gray = frame_gray
-                old_features = cv2.goodFeaturesToTrack(frame_gray, **self.features)
-                continue
-            new_features, status,_ = cv2.calcOpticalFlowPyrLK(old_gray,frame_gray,old_features,None,**self.lk_params)
-
-            max_distance = 0
-            camera_movement_x, camera_movement_y = 0,0
-
-            for i, (new,old) in enumerate(zip(new_features,old_features)):
-                if not status[i, 0]:
-                    continue
-                new_features_point = new.ravel()
-                old_features_point = old.ravel()
-
-                distance = measure_distance(new_features_point,old_features_point)
-                if distance>max_distance:
-                    max_distance = distance
-                    camera_movement_x,camera_movement_y = measure_xy_distance(old_features_point, new_features_point ) 
-            
-            if max_distance > self.minimum_distance:
-                camera_movement[frame_num] = [camera_movement_x,camera_movement_y]
-                old_features = cv2.goodFeaturesToTrack(frame_gray,**self.features)
-
-            old_gray = frame_gray.copy()
-        
-        if stub_path is not None:
-            with open(stub_path,'wb') as f:
-                pickle.dump(camera_movement,f)
-
-        return camera_movement
-    
-    def draw_camera_movement(self,frames, camera_movement_per_frame, start=0):
-        output_frames=[]
-
-        for frame_num, frame in enumerate(frames, start):
-            frame= frame.copy()
-
-            overlay = frame.copy()
-            cv2.rectangle(overlay,(0,0),(500,100),(255,255,255),-1)
-            alpha =0.6
-            cv2.addWeighted(overlay,alpha,frame,1-alpha,0,frame)
-
-            x_movement, y_movement = camera_movement_per_frame[frame_num]
-            frame = cv2.putText(frame,f"Camera Movement X: {x_movement:.2f}",(10,30), cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,0),3)
-            frame = cv2.putText(frame,f"Camera Movement Y: {y_movement:.2f}",(10,60), cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,0),3)
-
-            output_frames.append(frame) 
-
-        return output_frames
+        previous = grayscale(first)
+        transforms = [np.eye(3)]
+        missing = 0
+        for i in range(1, len(frames)):
+            current = grayscale(frames[i])
+            people = [*tracks["players"][i - 1].values(), *tracks["referees"][i - 1].values()]
+            mask = self.feature_mask((height, width), people)
+            step = self.step(
+                previous, current, cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+            )
+            if step is None:
+                missing += 1
+                transforms.append(transforms[-1])
+            else:
+                # Return to original pixels, then compose frame 0 -> i-1 -> i.
+                transforms.append(inverse_scale @ step @ scale @ transforms[-1])
+            previous = current
+        return transforms, missing

@@ -6,3 +6,8 @@ runs/
 models/*.pt
 input_videos/*.mp4
 output_videos/*.avi
+
+output_videos/*.json
+.cache/
+stubs/*.pkl
+stubs/detections-*.json

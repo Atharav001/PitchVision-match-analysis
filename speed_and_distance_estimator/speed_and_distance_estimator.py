@@ -1,73 +1,43 @@
-import cv2
-import sys 
-sys.path.append('../')
-from utils import measure_distance ,get_foot_position
+from collections import defaultdict
+from math import dist
 
-class SpeedAndDistance_Estimator():
-    def __init__(self, frame_rate=24):
-        self.frame_window=5
-        self.frame_rate=frame_rate
-    
-    def add_speed_and_distance_to_tracks(self,tracks):
-        total_distance= {}
+import numpy as np
 
-        for object, object_tracks in tracks.items():
-            if object == "ball" or object == "referees":
-                continue 
-            number_of_frames = len(object_tracks)
-            for frame_num in range(0,number_of_frames-1, self.frame_window):
-                last_frame = min(frame_num+self.frame_window,number_of_frames-1 )
 
-                for track_id,_ in object_tracks[frame_num].items():
-                    if track_id not in object_tracks[last_frame]:
-                        continue
+class SpeedAndDistanceEstimator:
+    """Measure non-overlapping chords, restarting after any missing position."""
 
-                    start_position = object_tracks[frame_num][track_id]['position_transformed']
-                    end_position = object_tracks[last_frame][track_id]['position_transformed']
+    def __init__(self, fps, window, smooth):
+        if fps <= 0 or window < 1 or smooth < 1 or smooth % 2 != 1:
+            raise ValueError("Use positive FPS and windows, with an odd smoothing window")
+        self.fps = fps
+        self.window = window
+        self.radius = smooth // 2
 
-                    if start_position is None or end_position is None:
-                        continue
-                    
-                    distance_covered = measure_distance(start_position,end_position)
-                    time_elapsed = (last_frame-frame_num)/self.frame_rate
-                    speed_meteres_per_second = distance_covered/time_elapsed
-                    speed_km_per_hour = speed_meteres_per_second*3.6
+    def measure(self, players: list[dict]) -> None:
+        runs = {}
+        totals = defaultdict(float)
+        for frame in [*players, {}]:
+            valid = {pid for pid, p in frame.items() if p["metres"] is not None}
+            for pid in runs.keys() - valid:
+                totals[pid] = self._measure_run(runs.pop(pid), totals[pid])
+            for pid in valid:
+                runs.setdefault(pid, []).append(frame[pid])
 
-                    if object not in total_distance:
-                        total_distance[object]= {}
-                    
-                    if track_id not in total_distance[object]:
-                        total_distance[object][track_id] = 0
-                    
-                    total_distance[object][track_id] += distance_covered
+    def _measure_run(self, run, total):
+        points = np.array([entry["metres"] for entry in run])
 
-                    for frame_num_batch in range(frame_num,last_frame):
-                        if track_id not in tracks[object][frame_num_batch]:
-                            continue
-                        tracks[object][frame_num_batch][track_id]['speed'] = speed_km_per_hour
-                        tracks[object][frame_num_batch][track_id]['distance'] = total_distance[object][track_id]
-    
-    def draw_speed_and_distance(self,frames,tracks, start=0):
-        output_frames = []
-        for frame_num, frame in enumerate(frames, start):
-            for object, object_tracks in tracks.items():
-                if object == "ball" or object == "referees":
-                    continue 
-                for _, track_info in object_tracks[frame_num].items():
-                   if "speed" in track_info:
-                       speed = track_info.get('speed',None)
-                       distance = track_info.get('distance',None)
-                       if speed is None or distance is None:
-                           continue
-                       
-                       bbox = track_info['bbox']
-                       position = get_foot_position(bbox)
-                       position = list(position)
-                       position[1]+=40
+        # Symmetric windows shrink at the edges to avoid moving endpoints.
+        def smoothed(i):
+            radius = min(self.radius, i, len(run) - 1 - i)
+            return points[i - radius : i + radius + 1].mean(axis=0)
 
-                       position = tuple(map(int,position))
-                       cv2.putText(frame, f"{speed:.2f} km/h",position,cv2.FONT_HERSHEY_SIMPLEX,0.5,(0,0,0),2)
-                       cv2.putText(frame, f"{distance:.2f} m",(position[0],position[1]+20),cv2.FONT_HERSHEY_SIMPLEX,0.5,(0,0,0),2)
-            output_frames.append(frame)
-        
-        return output_frames
+        for start in range(0, len(run) - 1, self.window):
+            end = min(start + self.window, len(run) - 1)
+            length = dist(smoothed(start), smoothed(end))
+            speed = length * 3.6 * self.fps / (end - start)
+            for j in range(start, end + 1):
+                run[j]["speed"] = speed
+                run[j]["distance"] = total + length * (j - start) / (end - start)
+            total += length
+        return total

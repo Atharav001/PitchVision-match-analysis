@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "video_sha256": "077985a55b61fe2ca413221c082711655b7ba736a3bbd8ff97b4dfc0e5b03c57",
+  "model_sha256": "53fcd08a5e5283d7bba705f07fc04022a6ab73a2ba2a847d3bc8143c9ecad2eb",
+  "config": {
+    "confidence": 0.1,
+    "iou": 0.7,
+    "image_size": 640,
+    "batch_size": 4,
+    "track_threshold": 0.25,
+    "track_buffer": 30,
+    "match_threshold": 0.8,
+    "ball_gap": 5,
+    "possession_px": 70,
+    "possession_m": 2.0,
+    "hold_frames": 2,
+    "speed_window": 5,
+    "smooth_window": 3,
+    "team_stride": 10,
+    "camera_bands": [
+      0.18,
+      0.88
+    ],
+    "reference_size": [
+      1920,
+      1080
+    ],
+    "image_points": [
+      [
+        110,
+        1035
+      ],
+      [
+        265,
+        275
+      ],
+      [
+        910,
+        260
+      ],
+      [
+        1640,
+        915
+      ]
+    ],
+    "pitch_points": [
+      [
+        0,
+        68
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        23.32,
+        0
+      ],
+      [
+        23.32,
+        68
+      ]
+    ]
+  },
+  "packages": {
+    "ultralytics": "8.3.228",
+    "torch": "2.8.0+cpu",
+    "torchvision": "0.23.0+cpu",
+    "opencv-python": "4.11.0.86",
+    "supervision": "0.25.1",
+    "numpy": "2.3.5",
+    "scikit-learn": "1.8.0"
+  },
+  "frames": 750,
+  "fps": 25.0,
+  "seconds": 30.0,
+  "player_boxes_including_keepers": 15071,
+  "referee_boxes": 2002,
+  "ball_frames": {
+    "observed": 278,
+    "estimated": 129,
+    "missing": 343
+  },
+  "control_frames": {
+    "loose": 237,
+    "pending": 33,
+    "team_2": 106,
+    "missing": 343,
+    "unclassified": 9,
+    "team_1": 22
+  },
+  "assigned_frames": 128,
+  "team_percent_of_assigned": [
+    17.19,
+    82.81
+  ],
+  "player_boxes_with_speed": 9218,
+  "team_colors_bgr": {
+    "1": [
+      133,
+      222,
+      156
+    ],
+    "2": [
+      207,
+      204,
+      191
+    ]
+  },
+  "camera_steps_without_support": 0,
+  "final_screen_shift_px": [
+    -2.808116946453424,
+    -13.942524851574603
+  ]
+}

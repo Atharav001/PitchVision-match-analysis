@@ -1,120 +1,128 @@
+"""Offline football analysis for one clip or a directory of clips."""
+
 import argparse
+import json
+from collections import Counter
 from pathlib import Path
 
-def analyze(source, output, model, cache_dir=None):
-    from utils.video_utils import VideoFrames
+from camera_movement_estimator import CameraMovementEstimator
+from detector import detections, fingerprint
+from player_ball_assigner import PlayerBallAssigner
+from render import annotate
+from settings import DEFAULT_CONFIG, Settings, load_config
+from speed_and_distance_estimator import SpeedAndDistanceEstimator
+from team_assigner import TeamAssigner
+from trackers import Tracker
+from utils.video_utils import VideoFrames, save_video
+from view_transformer import ViewTransformer
 
+EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+
+
+def summarize(tracks, history, fps):
+    states = Counter(entry["state"] for entry in history)
+    counts = [states["team_1"], states["team_2"]]
+    observed = sum(bool(b) and not b["estimated"] for b in tracks["ball"])
+    estimated = sum(bool(b) and b["estimated"] for b in tracks["ball"])
+    return {
+        "frames": len(history),
+        "fps": fps,
+        "seconds": len(history) / fps,
+        "player_boxes_including_keepers": sum(map(len, tracks["players"])),
+        "referee_boxes": sum(map(len, tracks["referees"])),
+        "ball_frames": {
+            "observed": observed,
+            "estimated": estimated,
+            "missing": len(history) - observed - estimated,
+        },
+        "control_frames": dict(states),
+        "assigned_frames": sum(counts),
+        "team_percent_of_assigned": [round(100 * n / sum(counts), 2) for n in counts]
+        if sum(counts)
+        else None,
+        "player_boxes_with_speed": sum(
+            "speed" in p for group in tracks["players"] for p in group.values()
+        ),
+    }
+
+
+def analyze(
+    source: Path, output: Path, model: Path, config: Settings, cache_dir=None, rebuild=False
+):
     with VideoFrames(source) as frames:
-        analyze_frames(frames, output, model, cache_dir)
+        height, width = frames[0].shape[:2]
+        fps = frames.fps
+        view = ViewTransformer(config, (width, height))
+        speed = SpeedAndDistanceEstimator(fps, config["speed_window"], config["smooth_window"])
+        metadata = fingerprint(source, model, config)
+        rows = detections(frames, model, metadata, cache_dir, rebuild)
+        tracks = Tracker(fps, config).get_object_tracks(rows)
+        camera = CameraMovementEstimator(config["camera_bands"])
+        transforms, skipped = camera.estimate(frames, tracks)
+        center = [width / 2, height / 2, 1.0]
+        offsets = [((matrix @ center) - center)[:2].tolist() for matrix in transforms]
+        view.project(tracks, transforms)
+        del rows
+        speed.measure(tracks["players"])
+        colors = TeamAssigner().assign(frames, tracks["players"], config["team_stride"])
+        history = PlayerBallAssigner(config, width).assign(tracks)
+        summary = summarize(tracks, history, fps)
+        report = {
+            **metadata,
+            **summary,
+            "team_colors_bgr": colors,
+            "camera_steps_without_support": skipped,
+            "final_screen_shift_px": offsets[-1],
+        }
+        annotated = (
+            annotate(frame, tracks, i, colors, history[i], offsets[i], fps)
+            for i, frame in enumerate(frames)
+        )
+        save_video(annotated, str(output), fps)
+        output.with_suffix(".json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        print(json.dumps(summary, indent=2))
 
-
-def analyze_frames(video_frames, output, model, cache_dir):
-    from utils import save_video
-    from trackers import Tracker
-    import numpy as np
-    from team_assigner import TeamAssigner
-    from player_ball_assigner import PlayerBallAssigner
-    from camera_movement_estimator import CameraMovementEstimator
-    from view_transformer import ViewTransformer
-    from speed_and_distance_estimator import SpeedAndDistance_Estimator
-
-    # Read Video
-    fps = video_frames.fps
-
-    # Initialize Tracker
-    tracker = Tracker(str(model))
-
-    tracks = tracker.get_object_tracks(video_frames, stub_path=cache_dir / "track_stubs.pkl" if cache_dir else None)
-    # Get object positions 
-    tracker.add_position_to_tracks(tracks)
-
-    # camera movement estimator
-    camera_movement_estimator = CameraMovementEstimator(video_frames[0])
-    camera_movement_per_frame = camera_movement_estimator.get_camera_movement(video_frames, stub_path=cache_dir / "camera_movement_stub.pkl" if cache_dir else None)
-    camera_movement_estimator.add_adjust_positions_to_tracks(tracks,camera_movement_per_frame)
-
-
-    # View Trasnformer
-    view_transformer = ViewTransformer()
-    view_transformer.add_transformed_position_to_tracks(tracks)
-
-    # Interpolate Ball Positions
-    tracks["ball"] = tracker.interpolate_ball_positions(tracks["ball"])
-
-    # Speed and distance estimator
-    speed_and_distance_estimator = SpeedAndDistance_Estimator(fps)
-    speed_and_distance_estimator.add_speed_and_distance_to_tracks(tracks)
-
-    # Assign Player Teams
-    team_assigner = TeamAssigner()
-    first_team_frame = next((i for i, players in enumerate(tracks['players']) if len(players) >= 2), None)
-    if first_team_frame is not None:
-        team_assigner.assign_team_color(video_frames[first_team_frame], tracks['players'][first_team_frame])
-
-    for frame_num, player_track in enumerate(tracks['players']):
-        if first_team_frame is None:
-            continue
-        frame = video_frames[frame_num]
-        for player_id, track in player_track.items():
-            team = team_assigner.get_player_team(frame,
-                                                 track['bbox'],
-                                                 player_id)
-            tracks['players'][frame_num][player_id]['team'] = team 
-            tracks['players'][frame_num][player_id]['team_color'] = team_assigner.team_colors[team]
-
-    
-    # Assign Ball Aquisition
-    player_assigner =PlayerBallAssigner()
-    team_ball_control= []
-    for frame_num, player_track in enumerate(tracks['players']):
-        ball_bbox = tracks['ball'][frame_num].get(1, {}).get('bbox')
-        assigned_player = player_assigner.assign_ball_to_player(player_track, ball_bbox) if ball_bbox and first_team_frame is not None else -1
-
-        if assigned_player != -1:
-            tracks['players'][frame_num][assigned_player]['has_ball'] = True
-            team_ball_control.append(tracks['players'][frame_num][assigned_player]['team'])
-        else:
-            team_ball_control.append(team_ball_control[-1] if team_ball_control else 0)
-    team_ball_control= np.array(team_ball_control)
-
-
-    # Draw output 
-    def annotated_frames():
-        for index, frame in enumerate(video_frames):
-            ## Draw object Tracks
-            frames = tracker.draw_annotations([frame], tracks, team_ball_control, start=index)
-            ## Draw Camera movement
-            frames = camera_movement_estimator.draw_camera_movement(frames, camera_movement_per_frame, start=index)
-            ## Draw Speed and Distance
-            speed_and_distance_estimator.draw_speed_and_distance(frames, tracks, start=index)
-            yield frames[0]
-
-    # Save video
-    save_video(annotated_frames(), str(output), fps)
 
 def main():
-    parser = argparse.ArgumentParser(description="Analyze one football clip or a directory of clips.")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, nargs="?", default=Path("input_videos"))
     parser.add_argument("--model", type=Path, default=Path("models/best.pt"))
     parser.add_argument("--output-dir", type=Path, default=Path("output_videos"))
-    parser.add_argument("--rebuild-cache", type=Path, metavar="DIR", help="Write fresh tracking and camera caches for a single clip.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    cache = parser.add_mutually_exclusive_group()
+    cache.add_argument(
+        "--cache-dir", type=Path, help="Reuse or create matching detection JSON files"
+    )
+    cache.add_argument(
+        "--rebuild-cache", type=Path, metavar="DIR", help="Force fresh detection and cache writes"
+    )
     args = parser.parse_args()
-    extensions = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
-    clips = sorted(p for p in args.input.iterdir() if p.is_file() and p.suffix.lower() in extensions) if args.input.is_dir() else [args.input]
+    clips = (
+        sorted(p for p in args.input.iterdir() if p.is_file() and p.suffix.lower() in EXTENSIONS)
+        if args.input.is_dir()
+        else [args.input]
+    )
     if not clips or not all(p.is_file() for p in clips):
         parser.error(f"No input video found at {args.input}")
     if not args.model.is_file():
         parser.error(f"Missing detector {args.model}. See the model download in README.md.")
+    try:
+        config = load_config(args.config)
+    except (ValueError, TypeError, OSError) as error:
+        parser.error(str(error))
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    if args.rebuild_cache:
-        if len(clips) != 1:
-            parser.error("--rebuild-cache requires a single clip")
-        args.rebuild_cache.mkdir(parents=True, exist_ok=True)
     failures = []
     for clip in clips:
         output = args.output_dir / f"{clip.name}.annotated.avi"
         try:
-            analyze(clip, output, args.model, args.rebuild_cache)
+            analyze(
+                clip,
+                output,
+                args.model,
+                config,
+                args.cache_dir or args.rebuild_cache,
+                args.rebuild_cache is not None,
+            )
         except (ValueError, RuntimeError, OSError) as error:
             failures.append(f"{clip}: {error}")
         else:

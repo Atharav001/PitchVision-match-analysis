@@ -1,0 +1,20 @@
+{
+  "confidence": 0.1,
+  "iou": 0.7,
+  "image_size": 640,
+  "batch_size": 4,
+  "track_threshold": 0.25,
+  "track_buffer": 30,
+  "match_threshold": 0.8,
+  "ball_gap": 5,
+  "possession_px": 70,
+  "possession_m": 2.0,
+  "hold_frames": 2,
+  "speed_window": 5,
+  "smooth_window": 3,
+  "team_stride": 10,
+  "camera_bands": [0.18, 0.88],
+  "reference_size": [1920, 1080],
+  "image_points": [[110, 1035], [265, 275], [910, 260], [1640, 915]],
+  "pitch_points": [[0, 68], [0, 0], [23.32, 0], [23.32, 68]]
+}
